@@ -1,0 +1,83 @@
+name: Inspect Farm Assets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout references repository
+        uses: actions/checkout@v4
+
+      - name: Inspect farm.zip without extracting assets
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, BadZipFile
+          from collections import Counter
+          import os
+
+          archive = Path("farm.zip")
+          if not archive.is_file():
+              raise SystemExit("ERROR: farm.zip was not found in the repository root.")
+
+          report = []
+          report.append("# Farm asset inventory")
+          report.append("")
+          report.append(f"- Archive: {archive.name}")
+          report.append(f"- Archive size: {archive.stat().st_size:,} bytes")
+          report.append("")
+
+          try:
+              with ZipFile(archive) as z:
+                  bad = z.testzip()
+                  infos = [i for i in z.infolist() if not i.is_dir()]
+                  report.append(f"- ZIP integrity: {'OK' if bad is None else 'FAILED at ' + bad}")
+                  report.append(f"- Files: {len(infos)}")
+                  report.append(f"- Total uncompressed size: {sum(i.file_size for i in infos):,} bytes")
+                  report.append("")
+                  counts = Counter(Path(i.filename).suffix.lower() or '[no extension]' for i in infos)
+                  report.append("## File types")
+                  report.extend(f"- {ext}: {count}" for ext, count in sorted(counts.items()))
+                  report.append("")
+                  report.append("## Likely model, texture, and material files")
+                  wanted = {'.glb', '.gltf', '.obj', '.fbx', '.blend', '.dae', '.stl', '.usd', '.usdz',
+                            '.png', '.jpg', '.jpeg', '.webp', '.tga', '.mtl', '.bin'}
+                  selected = [i for i in infos if Path(i.filename).suffix.lower() in wanted]
+                  for i in sorted(selected, key=lambda x: x.filename.lower()):
+                      report.append(f"- {i.filename} — {i.file_size:,} bytes")
+                  if not selected:
+                      report.append("- None found.")
+                  report.append("")
+                  report.append("## License and attribution files")
+                  license_files = [i for i in infos if any(k in Path(i.filename).name.lower()
+                                    for k in ('license', 'licence', 'readme', 'copyright', 'attribution', 'credits'))]
+                  for i in sorted(license_files, key=lambda x: x.filename.lower()):
+                      report.append(f"- {i.filename} — {i.file_size:,} bytes")
+                  if not license_files:
+                      report.append("- No obvious license/attribution filenames found; inspect source terms separately.")
+                  if bad is not None:
+                      raise SystemExit("ZIP integrity check failed.")
+          except BadZipFile:
+              raise SystemExit("ERROR: farm.zip is not a valid ZIP archive.")
+
+          output = "\n".join(report) + "\n"
+          Path("farm-inventory.md").write_text(output, encoding="utf-8")
+          print(output)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(output)
+          PY
+
+      - name: Upload inventory report
+        uses: actions/upload-artifact@v4
+        with:
+          name: farm-assets-inventory
+          path: farm-inventory.md
+          if-no-files-found: error
+          retention-days: 14
