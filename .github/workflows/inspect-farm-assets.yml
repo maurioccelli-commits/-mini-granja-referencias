@@ -14,70 +14,103 @@ jobs:
       - name: Checkout references repository
         uses: actions/checkout@v4
 
-      - name: Inspect farm.zip without extracting assets
+      - name: Inspect archive, license, and GLB metadata
         shell: bash
         run: |
           python - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile, BadZipFile
           from collections import Counter
-          import os
+          import json, os, struct
 
           archive = Path("farm.zip")
           if not archive.is_file():
               raise SystemExit("ERROR: farm.zip was not found in the repository root.")
 
-          report = []
-          report.append("# Farm asset inventory")
-          report.append("")
-          report.append(f"- Archive: {archive.name}")
-          report.append(f"- Archive size: {archive.stat().st_size:,} bytes")
-          report.append("")
+          report = ["# Farm asset technical and license review", "",
+                    f"- Archive: {archive.name}",
+                    f"- Archive size: {archive.stat().st_size:,} bytes", ""]
 
           try:
               with ZipFile(archive) as z:
                   bad = z.testzip()
-                  infos = [i for i in z.infolist() if not i.is_dir()]
-                  report.append(f"- ZIP integrity: {'OK' if bad is None else 'FAILED at ' + bad}")
-                  report.append(f"- Files: {len(infos)}")
-                  report.append(f"- Total uncompressed size: {sum(i.file_size for i in infos):,} bytes")
-                  report.append("")
-                  counts = Counter(Path(i.filename).suffix.lower() or '[no extension]' for i in infos)
-                  report.append("## File types")
-                  report.extend(f"- {ext}: {count}" for ext, count in sorted(counts.items()))
-                  report.append("")
-                  report.append("## Likely model, texture, and material files")
-                  wanted = {'.glb', '.gltf', '.obj', '.fbx', '.blend', '.dae', '.stl', '.usd', '.usdz',
-                            '.png', '.jpg', '.jpeg', '.webp', '.tga', '.mtl', '.bin'}
-                  selected = [i for i in infos if Path(i.filename).suffix.lower() in wanted]
-                  for i in sorted(selected, key=lambda x: x.filename.lower()):
-                      report.append(f"- {i.filename} — {i.file_size:,} bytes")
-                  if not selected:
-                      report.append("- None found.")
-                  report.append("")
-                  report.append("## License and attribution files")
-                  license_files = [i for i in infos if any(k in Path(i.filename).name.lower()
-                                    for k in ('license', 'licence', 'readme', 'copyright', 'attribution', 'credits'))]
-                  for i in sorted(license_files, key=lambda x: x.filename.lower()):
-                      report.append(f"- {i.filename} — {i.file_size:,} bytes")
-                  if not license_files:
-                      report.append("- No obvious license/attribution filenames found; inspect source terms separately.")
                   if bad is not None:
-                      raise SystemExit("ZIP integrity check failed.")
+                      raise SystemExit(f"ZIP integrity check failed at {bad}")
+                  infos = [i for i in z.infolist() if not i.is_dir()]
+                  report += [f"- ZIP integrity: OK", f"- Files: {len(infos)}",
+                             f"- Total uncompressed size: {sum(i.file_size for i in infos):,} bytes", ""]
+
+                  counts = Counter(Path(i.filename).suffix.lower() or '[no extension]' for i in infos)
+                  report += ["## File types"] + [f"- {ext}: {count}" for ext, count in sorted(counts.items())] + [""]
+
+                  report += ["## License, README, and attribution text", ""]
+                  text_names = [i for i in infos if any(k in Path(i.filename).name.lower()
+                                 for k in ('license', 'licence', 'readme', 'copyright', 'attribution', 'credits'))]
+                  if not text_names:
+                      report.append("No obvious license/attribution files found.")
+                  for info in sorted(text_names, key=lambda x: x.filename.lower()):
+                      report += [f"### {info.filename}", ""]
+                      raw = z.read(info)
+                      try:
+                          decoded = raw.decode("utf-8")
+                      except UnicodeDecodeError:
+                          decoded = raw.decode("utf-8", errors="replace")
+                      report += [decoded[:30000], ""]
+
+                  report += ["## GLB model metadata", "",
+                             "Metadata is read from each GLB JSON chunk; model binaries are not extracted or modified.", ""]
+                  glbs = sorted([i for i in infos if i.filename.lower().endswith('.glb')],
+                                key=lambda x: x.filename.lower())
+                  for info in glbs:
+                      raw = z.read(info)
+                      entry = {"file": info.filename, "bytes": info.file_size}
+                      try:
+                          if len(raw) < 20 or raw[:4] != b'glTF':
+                              raise ValueError("invalid GLB header")
+                          version, total = struct.unpack_from('<II', raw, 4)
+                          chunk_len, chunk_type = struct.unpack_from('<II', raw, 12)
+                          if version != 2 or chunk_type != 0x4E4F534A:
+                              raise ValueError(f"unsupported GLB version/chunk: {version}")
+                          doc = json.loads(raw[20:20+chunk_len].decode('utf-8').rstrip(' \\x00'))
+                          entry.update({
+                              "version": version,
+                              "scenes": len(doc.get("scenes", [])),
+                              "nodes": len(doc.get("nodes", [])),
+                              "meshes": len(doc.get("meshes", [])),
+                              "materials": len(doc.get("materials", [])),
+                              "textures": len(doc.get("textures", [])),
+                              "images": len(doc.get("images", [])),
+                              "animations": len(doc.get("animations", [])),
+                              "skins": len(doc.get("skins", [])),
+                          })
+                          if doc.get("asset", {}).get("generator"):
+                              entry["generator"] = doc["asset"]["generator"]
+                          if doc.get("asset", {}).get("copyright"):
+                              entry["copyright"] = doc["asset"]["copyright"]
+                          if doc.get("extensionsUsed"):
+                              entry["extensions"] = ", ".join(doc["extensionsUsed"])
+                      except Exception as e:
+                          entry["metadata_error"] = str(e)
+                      report.append("- " + info.filename + " — " + json.dumps(entry, ensure_ascii=False))
+                  if not glbs:
+                      report.append("No GLB files found.")
+                  report += ["", "## Preliminary assessment", "",
+                             "This report exposes embedded license/attribution text and structural GLB metadata. It does not establish visual quality, scale, coordinate orientation, runtime performance, or legal compatibility beyond the actual terms printed above. Review those terms before integration.", ""]
+
           except BadZipFile:
               raise SystemExit("ERROR: farm.zip is not a valid ZIP archive.")
 
-          output = "\n".join(report) + "\n"
-          Path("farm-inventory.md").write_text(output, encoding="utf-8")
+          output = "\\n".join(report) + "\\n"
+          Path("farm-inventory-detailed.md").write_text(output, encoding="utf-8")
           print(output)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write(output)
           PY
 
-      - name: Upload inventory report
+      - name: Upload detailed report
         uses: actions/upload-artifact@v4
         with:
-          name: farm-assets-inventory
-          path: farm-inventory.md
+          name: farm-assets-detailed-review
+          path: farm-inventory-detailed.md
           if-no-files-found: error
           retention-days: 14
