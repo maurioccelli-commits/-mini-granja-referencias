@@ -71,7 +71,7 @@ jobs:
                           chunk_len, chunk_type = struct.unpack_from('<II', raw, 12)
                           if version != 2 or chunk_type != 0x4E4F534A:
                               raise ValueError(f"unsupported GLB version/chunk: {version}")
-                          doc = json.loads(raw[20:20+chunk_len].decode('utf-8').rstrip(' \\x00'))
+                          doc = json.loads(raw[20:20+chunk_len].decode('utf-8').rstrip(' \x00'))
                           entry.update({
                               "version": version,
                               "scenes": len(doc.get("scenes", [])),
