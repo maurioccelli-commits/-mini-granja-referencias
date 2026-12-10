@@ -100,7 +100,7 @@ jobs:
           except BadZipFile:
               raise SystemExit("ERROR: farm.zip is not a valid ZIP archive.")
 
-          output = "\\n".join(report) + "\\n"
+          output = "\n".join(report) + "\n"
           Path("farm-inventory-detailed.md").write_text(output, encoding="utf-8")
           print(output)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
